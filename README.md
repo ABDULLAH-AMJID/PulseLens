@@ -6,7 +6,7 @@
 
 ### Heart-Rate Monitor using your phone's camera + flash (Photoplethysmography)
 
-[![Download APK](https://img.shields.io/badge/⬇_Download_APK-v1.0.0-FF3D64?style=for-the-badge&logo=android&logoColor=white)](../../releases/latest)
+[![Download APK](https://img.shields.io/badge/⬇_Download_APK-v1.0.0-FF3D64?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ABDULLAH-AMJID/PulseLens/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B_(API_26)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
 [![Size](https://img.shields.io/badge/APK-≈1_MB-7FD4FF?style=for-the-badge)](#installation)
 [![Offline](https://img.shields.io/badge/No_INTERNET_permission-100%25_offline-6BE38B?style=for-the-badge)](#privacy--permissions)
@@ -39,7 +39,7 @@
 
 ## 📲 Installation
 
-1. Download **`PulseLens-v1.0.0.apk`** from the [**Releases**](../../releases) page (or the [repo root](PulseLens-v1.0.0.apk)).
+1. Download **`PulseLens-v1.0.0.apk`** from the [**Releases**](https://github.com/ABDULLAH-AMJID/PulseLens/releases) page — or grab [PulseLens-v1.0.0.apk](PulseLens-v1.0.0.apk) straight from the repo root.
 2. Copy it to your Android phone (Android 8.0 / API 26 or newer, rear camera + flash required).
 3. Tap the APK → allow **"Install unknown apps"** for your file manager/browser when prompted → **Install**.
 4. Open **PulseLens** → allow the **Camera** permission.
