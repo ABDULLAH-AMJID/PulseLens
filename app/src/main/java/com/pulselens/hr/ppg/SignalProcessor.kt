@@ -6,6 +6,9 @@ import kotlin.math.sqrt
 /**
  * Pure-Kotlin signal conditioning for photoplethysmography (PPG) time series.
  * No Android dependencies -> unit-testable on the JVM.
+ *
+ * v1.1.0 additions: percentile / perfusion index helpers, skewness SQI,
+ * beat-template correlation (liveness checks — see RESEARCH_ROUND2.md).
  */
 object SignalProcessor {
 
@@ -13,12 +16,6 @@ object SignalProcessor {
      * Zero-phase band-pass FIR (windowed-sinc, Blackman window) applied with "reflect" padding.
      * The filter is normalised to unity gain at the geometric centre of the passband.
      * Intended for a roughly uniformly-sampled signal (the pipeline resamples to a uniform grid first).
-     *
-     * @param x         input samples (uniformly sampled)
-     * @param fsHz      sampling rate of x in Hz
-     * @param lowHz     lower cutoff (passband edge), e.g. 0.7 Hz (~42 bpm)
-     * @param highHz    upper cutoff (passband edge), e.g. 4.0 Hz (~240 bpm)
-     * @param numTaps   FIR length (odd), e.g. 129
      */
     fun bandpass(x: DoubleArray, fsHz: Double, lowHz: Double, highHz: Double, numTaps: Int = 129): DoubleArray {
         require(numTaps % 2 == 1) { "numTaps must be odd" }
@@ -55,7 +52,6 @@ object SignalProcessor {
         val ext = DoubleArray(n + 2 * m)
         for (i in 0 until n + 2 * m) {
             var j = i - m
-            // reflect without repeating the edge sample
             while (j < 0 || j >= n) {
                 j = if (j < 0) -j else 2 * (n - 1) - j
             }
@@ -70,7 +66,6 @@ object SignalProcessor {
         return y
     }
 
-    /** Mean of an array. */
     fun mean(x: DoubleArray): Double {
         if (x.isEmpty()) return 0.0
         var s = 0.0
@@ -78,7 +73,6 @@ object SignalProcessor {
         return s / x.size
     }
 
-    /** Standard deviation (population). */
     fun std(x: DoubleArray): Double {
         if (x.size < 2) return 0.0
         val mu = mean(x)
@@ -90,26 +84,124 @@ object SignalProcessor {
         return sqrt(s / x.size)
     }
 
+    /** Linearly-interpolated percentile (p in 0..100). */
+    fun percentile(x: DoubleArray, p: Double): Double {
+        if (x.isEmpty()) return 0.0
+        val s = x.sortedArray()
+        val rank = (p / 100.0) * (s.size - 1)
+        val lo = kotlin.math.floor(rank).toInt()
+        val hi = kotlin.math.ceil(rank).toInt()
+        if (lo == hi) return s[lo]
+        val frac = rank - lo
+        return s[lo] * (1 - frac) + s[hi] * frac
+    }
+
+    /**
+     * Skewness (3rd standardised moment). A real fingertip PPG pulse is asymmetric
+     * (sharp systolic peaks, broad troughs); Gaussian noise and pure sinusoidal
+     * artefacts have skewness ~ 0. Elgendi (2016) found skewness the best of eight
+     * signal-quality indices for PPG.
+     */
+    fun skewness(x: DoubleArray): Double {
+        val n = x.size
+        if (n < 4) return 0.0
+        val mu = mean(x)
+        var m2 = 0.0
+        var m3 = 0.0
+        for (v in x) {
+            val d = v - mu
+            m2 += d * d
+            m3 += d * d * d
+        }
+        m2 /= n
+        m3 /= n
+        if (m2 <= 1e-18) return 0.0
+        return m3 / (m2 * sqrt(m2))
+    }
+
+    /**
+     * Beat-template correlation (Li & Clifford 2012 / pyPPG-style SQI):
+     * each beat is cut between consecutive peak midpoints, resampled to a fixed
+     * length, and compared (Pearson r) with the median beat template.
+     * One coherent pulse shape -> r close to 1; noise or mismatched beats -> low r.
+     */
+    fun templateCorrelation(y: DoubleArray, peaks: IntArray, points: Int = 48): Double {
+        if (peaks.size < 5) return 0.0
+        val segs = ArrayList<DoubleArray>()
+        for (i in 1 until peaks.size - 1) {
+            val start = (peaks[i - 1] + peaks[i]) / 2
+            val end = (peaks[i] + peaks[i + 1]) / 2
+            if (end - start < 6) continue
+            segs.add(resampleSegment(y, start, end, points))
+        }
+        if (segs.size < 4) return 0.0
+
+        val template = DoubleArray(points)
+        val col = DoubleArray(segs.size)
+        for (k in 0 until points) {
+            for (j in segs.indices) col[j] = segs[j][k]
+            template[k] = median(col.copyOf(segs.size))
+        }
+        var sum = 0.0
+        var cnt = 0
+        for (s in segs) {
+            val r = pearson(s, template)
+            if (!r.isNaN()) {
+                sum += r
+                cnt++
+            }
+        }
+        return if (cnt == 0) 0.0 else sum / cnt
+    }
+
+    private fun resampleSegment(y: DoubleArray, start: Int, end: Int, points: Int): DoubleArray {
+        val out = DoubleArray(points)
+        val span = (end - start).toDouble()
+        for (k in 0 until points) {
+            val pos = start + span * k / (points - 1)
+            val i0 = pos.toInt().coerceIn(0, y.size - 1)
+            val i1 = (i0 + 1).coerceAtMost(y.size - 1)
+            val frac = pos - i0
+            out[k] = y[i0] * (1 - frac) + y[i1] * frac
+        }
+        return out
+    }
+
+    private fun pearson(a: DoubleArray, b: DoubleArray): Double {
+        val n = a.size
+        if (n < 2) return Double.NaN
+        var ma = 0.0
+        var mb = 0.0
+        for (i in 0 until n) {
+            ma += a[i]
+            mb += b[i]
+        }
+        ma /= n
+        mb /= n
+        var sa = 0.0
+        var sb = 0.0
+        var sab = 0.0
+        for (i in 0 until n) {
+            val da = a[i] - ma
+            val db = b[i] - mb
+            sa += da * da
+            sb += db * db
+            sab += da * db
+        }
+        val den = sqrt(sa * sb)
+        if (den <= 1e-18) return Double.NaN
+        return sab / den
+    }
+
     /**
      * Estimate the dominant periodic component in the physiological band using a
      * magnitude-squared spectrum (DFT of the Hann-windowed signal), then refine the
      * peak with parabolic interpolation on the log-magnitude spectrum.
-     *
-     * Deliberately a direct DFT over only the candidate bins (0.7..3.5 Hz) rather than an
-     * FFT: the signal is short (4-30 s) and this gives exact control of the frequency grid.
-     * Zero-padding refines the grid to ~0.05 bpm.
-     *
-     * @param y          band-limited, zero-mean signal at fsHz
-     * @param fsHz       sampling rate
-     * @param minBpm     lowest candidate heart rate
-     * @param maxBpm     highest candidate heart rate
-     * @return best BPM estimate, or null if input too short or no clear peak
      */
     fun dominantFrequencyBpm(y: DoubleArray, fsHz: Double, minBpm: Double = 60.0, maxBpm: Double = 210.0): Double? {
         val n = y.size
         if (n < (fsHz * 4).toInt()) return null // want at least ~4 s of data
 
-        // Hann window
         val w = DoubleArray(n) { i -> 0.5 - 0.5 * cos(2.0 * PI * i / (n - 1)) }
         val xw = DoubleArray(n) { i -> y[i] * w[i] }
 
@@ -138,10 +230,8 @@ object SignalProcessor {
             if (power[i] > power[best]) best = i
         }
         if (best <= 0 || best >= power.size - 1) {
-            // peak pinned to band edge -> likely no clear periodic signal
             return null
         }
-        // parabolic interpolation on log power
         val a = Math.log(power[best - 1] + 1e-12)
         val b = Math.log(power[best] + 1e-12)
         val c = Math.log(power[best + 1] + 1e-12)
@@ -152,10 +242,7 @@ object SignalProcessor {
         return fRef * 60.0
     }
 
-    /**
-     * Normalised autocorrelation (biased) of a zero-mean signal at a given lag.
-     * r[lag] = sum_i (y[i]-mu)(y[i+lag]-mu) / ((n-lag) * var)
-     */
+    /** Normalised (biased) autocorrelation at a given lag. */
     private fun acfAt(y: DoubleArray, mu: Double, variance: Double, lag: Int): Double {
         val n = y.size
         if (lag < 1 || lag >= n) return 0.0
@@ -166,11 +253,7 @@ object SignalProcessor {
 
     /**
      * Autocorrelation-domain period estimate. Robust against pulse-shape artefacts
-     * (dicrotic notch / secondary systolic peaks) that break naive peak counting.
-     *
-     * Picks the shortest lag whose ACF (local max) reaches >= 92% of the best peak in
-     * the physiological range (avoids octave-down errors), then refines with parabolic
-     * interpolation. Returns null when no meaningful periodicity exists.
+     * (dicrotic notch / secondary peaks) and octave errors.
      */
     fun acfBpm(y: DoubleArray, fsHz: Double, minBpm: Double = 42.0, maxBpm: Double = 210.0): Double? {
         val n = y.size
@@ -188,7 +271,6 @@ object SignalProcessor {
         val r = DoubleArray(lagMax + 2)
         for (lag in 1..lagMax + 1) r[lag] = acfAt(y, mu, variance, lag)
 
-        // local maxima inside the physiological lag range
         data class Peak(val lag: Int, val value: Double)
         val peaks = ArrayList<Peak>()
         for (lag in lagMin..lagMax) {
@@ -196,9 +278,8 @@ object SignalProcessor {
         }
         if (peaks.isEmpty()) return null
         val bestVal = peaks.maxOf { it.value }
-        if (bestVal < 0.12) return null // no meaningful periodicity
+        if (bestVal < 0.12) return null
 
-        // shortest lag that reaches 92% of the best peak -> the fundamental period
         var chosen = peaks.last()
         for (p in peaks) {
             if (p.value >= 0.92 * bestVal) {
@@ -207,7 +288,6 @@ object SignalProcessor {
             }
         }
         val l = chosen.lag
-        // parabolic refinement
         val a = r[l - 1]
         val b = r[l]
         val c = r[l + 1]
@@ -219,10 +299,8 @@ object SignalProcessor {
     }
 
     /**
-     * Signal "periodicity power fraction": fraction of the band-limited signal's
-     * variance that is explained by the dominant frequency + its first harmonic
-     * (2nd harmonic helps keep the estimate locked on a clean pulse shape).
-     * Range ~0..1. Used as a quality indicator.
+     * Fraction of the band-limited signal's variance explained by the dominant
+     * frequency + its first harmonic. Range ~0..1.
      */
     fun periodicityPower(y: DoubleArray, fsHz: Double, bpm: Double): Double {
         val n = y.size
@@ -240,22 +318,17 @@ object SignalProcessor {
                 re += (y[i] - mu) * cos(a)
                 im -= (y[i] - mu) * sin(a)
             }
-            return sqrt(re * re + im * im) * 2.0 / n // sinusoid amplitude
+            return sqrt(re * re + im * im) * 2.0 / n
         }
 
         val f0 = bpm / 60.0
         val a1 = ampAt(f0)
         val a2 = ampAt(2.0 * f0)
-        // variance of a sinusoid with amplitude A is A^2/2
         val explained = (a1 * a1 + a2 * a2) / 2.0
         return (explained / (total / n)).coerceIn(0.0, 1.0)
     }
 
-    /**
-     * Beat-peak detection on the band-limited signal: adaptive-threshold peak picking
-     * with a refractory hold-off. Used for beat counting (informational).
-     * Returns peak positions (indices into y).
-     */
+    /** Adaptive-threshold peak picking with refractory hold-off. */
     fun detectPeaks(y: DoubleArray, fsHz: Double, minBpm: Double = 45.0, maxBpm: Double = 200.0): IntArray {
         val n = y.size
         if (n < 3) return IntArray(0)
@@ -268,7 +341,6 @@ object SignalProcessor {
         var i = 1
         while (i < n - 1) {
             if (y[i] > y[i - 1] && y[i] >= y[i + 1]) {
-                // local adaptive threshold: 35% of the local RMS around the candidate
                 val a = (i - localWindow).coerceAtLeast(0)
                 val b = (i + localWindow).coerceAtMost(n - 1)
                 var s = 0.0
@@ -291,16 +363,12 @@ object SignalProcessor {
         return peaks.toIntArray()
     }
 
-    /**
-     * Median-filter the inter-beat (RR) series to reject obvious outliers, then
-     * return BPM = 60 / median(RR). Peaks closer than minDistFrac*median RR are merged out.
-     */
+    /** Median-filtered RR-interval BPM from peak positions. */
     fun bpmFromPeaks(peaks: IntArray, fsHz: Double): Double? {
         if (peaks.size < 4) return null
         val rr = DoubleArray(peaks.size - 1) { (peaks[it + 1] - peaks[it]) / fsHz }
         val med = median(rr)
         if (med <= 0) return null
-        // filter out physiologically implausible intervals (> 40% off the median)
         val kept = rr.filter { it > 0.6 * med && it < 1.5 * med }
         if (kept.size < 2) return null
         val rrMed = median(kept.toDoubleArray())

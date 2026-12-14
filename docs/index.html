@@ -58,7 +58,7 @@
     <h1>Your phone already has<br>a <span>pulse sensor.</span></h1>
     <p>PulseLens turns your phone's camera and flash into a photoplethysmography (PPG) heart-rate monitor — the same light-based principle used by smartwatches and pulse oximeters. A research-grade DSP pipeline, zero third-party libraries, 100% offline.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/ABDULLAH-AMJID/PulseLens/releases/download/v1.0.0/PulseLens-v1.0.0.apk">⬇ Download APK · v1.0.0</a>
+      <a class="btn primary" href="https://github.com/ABDULLAH-AMJID/PulseLens/releases/download/v1.0.0/PulseLens-v1.1.0.apk">⬇ Download APK · v1.1.0</a>
       <a class="btn ghost" href="https://github.com/ABDULLAH-AMJID/PulseLens">View source on GitHub</a>
     </div>
     <div class="chips">
@@ -66,7 +66,7 @@
       <span class="chip">≈1 MB</span>
       <span class="chip">No INTERNET permission</span>
       <span class="chip">Kotlin · zero dependencies</span>
-      <span class="chip">14/14 DSP tests passing</span>
+      <span class="chip">20/20 DSP tests passing</span>
     </div>
   </div>
 
@@ -81,7 +81,8 @@
       <div class="card"><h3>🫀 Contact PPG</h3><p>Rear camera + torch (Camera2 API, YUV luminance sampling at ~30 fps, no preview surface needed).</p></div>
       <div class="card"><h3>🧠 Research-grade DSP</h3><p>Resample @30 Hz → zero-phase band-pass 0.7–4.0 Hz → spectral + autocorrelation fused estimators → quality gating.</p></div>
       <div class="card"><h3>📈 Live dashboard</h3><p>Animated pulse ring, live BPM, scrolling waveform and a signal-quality meter with plain-language hints.</p></div>
-      <div class="card"><h3>🤖 Smart completion</h3><p>Auto-finishes after 10–40 s once estimates are stable; never shows a confident number from a noisy signal.</p></div>
+      <div class="card"><h3>🤖 Smart completion</h3><p>Auto-finishes after 12–40 s once estimates are stable; never shows a confident number from a noisy signal.</p></div>
+      <div class="card"><h3>🧬 Liveness detection</h3><p>AE/AWB lock + perfusion index + skewness + beat-template correlation → objects and surfaces get “No pulse detected”.</p></div>
       <div class="card"><h3>🗂 On-device history</h3><p>Every reading saved locally with confidence label and AHA resting-range category.</p></div>
       <div class="card"><h3>🔒 Private by design</h3><p>No INTERNET permission, no analytics, no third-party SDKs. The whole APK is about 1 MB.</p></div>
     </div>

@@ -2,10 +2,11 @@ package com.pulselens.hr.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -21,11 +22,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Range
 import android.util.Size
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
-import android.app.Activity
 import com.pulselens.hr.R
 import com.pulselens.hr.data.HistoryStore
 import com.pulselens.hr.data.Measurement
@@ -38,17 +39,20 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
- * PulseLens main screen.
+ * PulseLens main screen — v1.1.0
  *
  * Measurement pipeline:
- *   Camera2 (rear camera + torch, YUV_420_888 ImageReader, no preview surface)
- *     -> per-frame mean luminance of the central region of the Y plane
+ *   Camera2 (rear camera + torch, YUV_420_888, max frame rate, fixed-size ImageReader)
+ *     -> per-frame mean luminance of the central region of the Y plane + saturation + R/G ratio
+ *     -> warm-up: wait for exposure to stabilise, then **LOCK auto-exposure & white balance**
+ *        (auto-exposure "hunting" oscillates inside the heart-rate band and is the #1 source
+ *         of fake pulses on non-living objects — see RESEARCH_ROUND2.md)
  *     -> timestamped PPG series
- *     -> HeartRateAnalyzer (resample @30 Hz -> band-pass 0.7–4 Hz -> spectral + beat-domain fusion)
- *     -> live UI + final result saved to history.
+ *     -> HeartRateAnalyzer: resample @30 Hz -> band-pass 0.5–4 Hz -> spectral + ACF fusion
+ *        -> liveness gate (perfusion index, skewness, beat-template correlation, beats, quality)
+ *     -> live UI + final result saved to history. Non-physiological signals are rejected.
  */
 class MainActivity : Activity() {
 
@@ -87,21 +91,28 @@ class MainActivity : Activity() {
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var cameraId: String? = null
+    @Volatile
+    private var aeLocked = false
+    private var bestFpsRange: Range<Int>? = null
 
     // ---------- signal data ----------
     private val samplesLock = Any()
-    private val samples = ArrayList<HeartRateAnalyzer.Sample>(2048) // raw grayscale means with timestamps (seconds)
+    private val samples = ArrayList<HeartRateAnalyzer.Sample>(2048)
     private val analyzer = HeartRateAnalyzer(fsHz = 30.0)
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var analysisInFlight = false
     private var analysisSeq = 0
 
-    // live baseline removal for the waveform display
+    // live stats
     private var waveBaseline = Double.NaN
     private var waveDev = 0.0
     private var lastFrameT = 0.0
+    @Volatile
     private var lastMean = -1.0
+    @Volatile
     private var lastSatFrac = 0.0
+    @Volatile
+    private var lastRgRatio = 0.0
 
     // measurement bookkeeping
     private var measureStartMs = 0L
@@ -110,16 +121,26 @@ class MainActivity : Activity() {
     private var recentGoodBpms = ArrayList<Double>()
     private var lastAnalysis: HeartRateAnalyzer.Analysis? = null
     private var beatRunning = false
+    private var everPhysiological = false
+    private var warmupStableMs = 0L
+    private var warmupPrevMean = -1.0
+    private var rewarmScheduled = false
 
     private lateinit var historyStore: HistoryStore
 
     companion object {
         private const val REQ_CAMERA = 41
-        private const val WARMUP_MS = 1600L
-        private const val MIN_MEASURE_MS = 10_000L
+        private const val WARMUP_STABLE_MS = 1100L       // exposure must stay in range this long
+        private const val LOCK_SETTLE_MS = 600L           // frames discarded after locking
+        private const val MIN_MEASURE_MS = 12_000L
         private const val MAX_MEASURE_MS = 40_000L
         private const val ANALYSIS_TICK_MS = 700L
-        private const val MAX_WINDOW_SAMPLES = 900 // ~30 s at 30 fps
+        private const val WARMUP_TICK_MS = 100L
+        private const val MAX_WINDOW_SAMPLES = 900       // ~30 s at 30 fps
+        private const val MIN_MEAN = 26.0                // usable exposure window (0..255)
+        private const val MAX_MEAN = 232.0
+        private const val MIN_MEAN_HARD = 12.0           // re-lock trigger
+        private const val MAX_SAT_FRAC = 0.6
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -151,7 +172,7 @@ class MainActivity : Activity() {
         }
         btnStop.setOnClickListener { cancelMeasurement(true) }
         btnHistory.setOnClickListener {
-            startActivity(android.content.Intent(this, HistoryActivity::class.java))
+            startActivity(Intent(this, HistoryActivity::class.java))
         }
 
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -221,10 +242,15 @@ class MainActivity : Activity() {
         displayBpm = null
         displayQuality = 0.0
         lastAnalysis = null
+        everPhysiological = false
         waveBaseline = Double.NaN
         waveDev = 0.0
         lastMean = -1.0
         lastSatFrac = 0.0
+        lastRgRatio = 0.0
+        warmupStableMs = 0
+        warmupPrevMean = -1.0
+        rewarmScheduled = false
         wave.clear()
         qualityBar.value = 0f
         qualityText.text = "--"
@@ -252,13 +278,16 @@ class MainActivity : Activity() {
             val target = 640 * 480
             val size = sizes.minByOrNull { abs(it.width * it.height - target) } ?: Size(640, 480)
 
+            // pick the highest supported frame-rate range (PPG wants light samples per second)
+            bestFpsRange = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.maxByOrNull { it.upper * 1000 + it.lower } // prefer max upper, then max lower (fixed fps)
+
             imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
             imageReader!!.setOnImageAvailableListener({ reader -> onFrameAvailable(reader) }, camHandler)
 
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     if (state != State.WARMUP) {
-                        // measurement was cancelled while the camera was opening
                         try { camera.close() } catch (_: Exception) { }
                         return
                     }
@@ -274,9 +303,7 @@ class MainActivity : Activity() {
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
-                    mainHandler.post {
-                        failMeasurement("Camera error ($error). Try again.")
-                    }
+                    mainHandler.post { failMeasurement("Camera error ($error). Try again.") }
                 }
             }, camHandler)
         } catch (e: Exception) {
@@ -298,23 +325,8 @@ class MainActivity : Activity() {
                         }
                         captureSession = session
                         try {
-                            val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                            req.addTarget(reader.surface)
-                            req.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
-                            // reduce focus hunting while measuring
-                            try {
-                                req.set(
-                                    CaptureRequest.CONTROL_AF_MODE,
-                                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                                )
-                            } catch (_: Exception) { }
-                            session.setRepeatingRequest(req.build(), null, camHandler)
-
-                            // also explicitly switch the torch on (covers odd vendor behaviours)
-                            try {
-                                cameraManager?.setTorchMode(camera.id, true)
-                            } catch (_: Exception) { }
-
+                            applyCaptureRequest(lock = false) // auto-exposure ON during warm-up
+                            try { cameraManager?.setTorchMode(camera.id, true) } catch (_: Exception) { }
                             mainHandler.post { onCameraReady() }
                         } catch (e: Exception) {
                             mainHandler.post { failMeasurement("Camera configuration failed: ${e.message}") }
@@ -332,21 +344,110 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Build and submit the repeating capture request. With lock = true the request asks
+     * Camera2 to FREEZE auto-exposure and (API 28+) auto-white-balance — this eliminates the
+     * AE "hunting" oscillation that otherwise produces fake heart-rate peaks in the 0.5–4 Hz band.
+     */
+    private fun applyCaptureRequest(lock: Boolean) {
+        val session = captureSession ?: return
+        val camera = cameraDevice ?: return
+        val reader = imageReader ?: return
+        try {
+            val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            req.addTarget(reader.surface)
+            req.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+            try { req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF) } catch (_: Exception) { }
+            try {
+                req.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            } catch (_: Exception) { }
+            try {
+                req.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+            } catch (_: Exception) { }
+            try { bestFpsRange?.let { req.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) } } catch (_: Exception) { }
+            try { req.set(CaptureRequest.CONTROL_AE_LOCK, lock) } catch (_: Exception) { }
+            if (Build.VERSION.SDK_INT >= 28) {
+                try { req.set(CaptureRequest.CONTROL_AWB_LOCK, lock) } catch (_: Exception) { }
+            }
+            session.setRepeatingRequest(req.build(), null, camHandler)
+        } catch (_: Exception) { }
+        aeLocked = lock
+    }
+
     private fun onCameraReady() {
         if (state != State.WARMUP) return
-        statusText.text = "Camera ready — hold your finger still…"
-        mainHandler.postDelayed({
-            if (state == State.WARMUP) {
-                synchronized(samplesLock) { samples.clear() }
-                measureStartMs = SystemClock.elapsedRealtime()
-                recentGoodBpms = ArrayList()
-                displayBpm = null
-                state = State.MEASURING
-                statusText.text = "Measuring… keep still"
-                mainHandler.postDelayed(analysisTick, ANALYSIS_TICK_MS)
-                startBeatTicker()
+        statusText.text = "Adjusting exposure…"
+        warmupStableMs = 0
+        warmupPrevMean = -1.0
+        mainHandler.postDelayed(warmupTick, WARMUP_TICK_MS)
+    }
+
+    /** Warm-up tick: wait until the auto-exposed frame is usable and stable, then lock AE/AWB. */
+    private val warmupTick = object : Runnable {
+        override fun run() {
+            if (state != State.WARMUP) return
+            val mean = lastMean
+            val sat = lastSatFrac
+            val usable = mean in MIN_MEAN..MAX_MEAN && sat <= MAX_SAT_FRAC
+            if (usable) {
+                if (warmupPrevMean > 0 && abs(mean - warmupPrevMean) < 3.0) warmupStableMs += WARMUP_TICK_MS
+                else warmupStableMs = 0
+                warmupPrevMean = mean
+            } else {
+                warmupStableMs = 0
+                warmupPrevMean = -1.0
+                statusText.text = when {
+                    mean in 0.0..MIN_MEAN -> "Too dark — cover the camera and flash with your fingertip"
+                    sat > MAX_SAT_FRAC -> "Too bright — relax your grip slightly"
+                    else -> "Adjusting exposure…"
+                }
             }
-        }, WARMUP_MS)
+
+            if (warmupStableMs >= WARMUP_STABLE_MS) {
+                // exposure is good and steady -> freeze it
+                camHandler?.post { applyCaptureRequest(lock = true) }
+                statusText.text = "Locking exposure…"
+                mainHandler.postDelayed({
+                    if (state != State.WARMUP) return@postDelayed
+                    synchronized(samplesLock) { samples.clear() }
+                    measureStartMs = SystemClock.elapsedRealtime()
+                    recentGoodBpms = ArrayList()
+                    displayBpm = null
+                    displayQuality = 0.0
+                    everPhysiological = false
+                    lastAnalysis = null
+                    wave.clear()
+                    state = State.MEASURING
+                    statusText.text = "Measuring… keep still"
+                    mainHandler.postDelayed(analysisTick, ANALYSIS_TICK_MS)
+                    startBeatTicker()
+                }, LOCK_SETTLE_MS)
+                return
+            }
+            mainHandler.postDelayed(this, WARMUP_TICK_MS)
+        }
+    }
+
+    /** Re-run the warm-up (used when the locked frame goes dark or saturated mid-measurement). */
+    private fun reWarmup(reason: String) {
+        if (state != State.MEASURING) return
+        if (rewarmScheduled) return
+        rewarmScheduled = true
+        analysisSeq++
+        synchronized(samplesLock) { samples.clear() }
+        displayBpm = null
+        displayQuality = 0.0
+        wave.clear()
+        qualityBar.value = 0f
+        qualityText.text = "--"
+        bpmText.text = "--"
+        statusText.text = reason
+        state = State.WARMUP
+        camHandler?.post { applyCaptureRequest(lock = false) } // unlock and re-adapt
+        mainHandler.postDelayed({
+            rewarmScheduled = false
+            onCameraReady()
+        }, 400)
     }
 
     private fun cancelMeasurement(userAsked: Boolean) {
@@ -394,6 +495,7 @@ class MainActivity : Activity() {
         try { imageReader?.close() } catch (_: Exception) { }
         imageReader = null
         try { cameraId?.let { cameraManager?.setTorchMode(it, false) } } catch (_: Exception) { }
+        aeLocked = false
     }
 
     // =====================================================================
@@ -403,20 +505,28 @@ class MainActivity : Activity() {
     private fun onFrameAvailable(reader: ImageReader) {
         val image: Image = try { reader.acquireLatestImage() } catch (e: Exception) { return } ?: return
         try {
-            if (state != State.MEASURING && state != State.WARMUP) return
-            if (state == State.WARMUP) return // ignore warm-up frames (exposure still settling)
-            val analysis = extractLuminance(image) ?: return
-            val (mean, satFrac) = analysis
-            val t = image.timestamp / 1e9
-
+            val s = state
+            if (s != State.MEASURING && s != State.WARMUP) return
+            val stats = extractStats(image) ?: return
+            val (mean, satFrac, rg) = stats
             lastMean = mean
             lastSatFrac = satFrac
+            lastRgRatio = rg
+
+            if (s == State.WARMUP) return // warm-up: stats only, frames are not sampled
+
+            val t = image.timestamp / 1e9
+
+            // If the locked exposure no longer fits the scene (finger moved / lifted), re-warm.
+            if (aeLocked && (mean < MIN_MEAN_HARD || satFrac > MAX_SAT_FRAC) &&
+                SystemClock.elapsedRealtime() - measureStartMs > 1500
+            ) {
+                mainHandler.post { reWarmup("Adjusting exposure…") }
+                return
+            }
 
             synchronized(samplesLock) {
-                if (samples.size >= MAX_WINDOW_SAMPLES + 600) {
-                    // keep memory bounded; analysis window slices the tail anyway
-                    samples.removeAt(0)
-                }
+                if (samples.size >= MAX_WINDOW_SAMPLES + 600) samples.removeAt(0)
                 samples.add(HeartRateAnalyzer.Sample(t, mean))
             }
 
@@ -441,20 +551,25 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Mean luminance + saturated fraction of the central region of the Y plane. */
-    private fun extractLuminance(image: Image): Pair<Double, Double>? {
-        val plane = image.planes[0]
-        val buffer = plane.buffer
+    /**
+     * Per-frame statistics from the central region of the YUV frame:
+     *  - mean luminance (Y plane, stride-4 sampling -> ~4800 pixels averaged)
+     *  - saturated-pixel fraction (Y >= 250)
+     *  - R/G ratio (soft "is this a fingertip?" hint: blood absorbs green under torch light)
+     */
+    private fun extractStats(image: Image): Triple<Double, Double, Double>? {
+        val yPlane = image.planes[0]
+        val yBuf = yPlane.buffer
         val w = image.width
         val h = image.height
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
+        val rowStride = yPlane.rowStride
+        val pixelStride = yPlane.pixelStride
 
         val x0 = w / 4
         val x1 = w * 3 / 4
         val y0 = h / 4
         val y1 = h * 3 / 4
-        val step = 8
+        val step = 4
 
         var sum = 0.0
         var count = 0
@@ -465,8 +580,8 @@ class MainActivity : Activity() {
             var x = x0
             while (x < x1) {
                 val idx = rowBase + x * pixelStride
-                if (idx < buffer.limit()) {
-                    val v = buffer.get(idx).toInt() and 0xFF
+                if (idx < yBuf.limit()) {
+                    val v = yBuf.get(idx).toInt() and 0xFF
                     sum += v
                     count++
                     if (v >= 250) saturated++
@@ -476,7 +591,48 @@ class MainActivity : Activity() {
             y += step
         }
         if (count == 0) return null
-        return Pair(sum / count, saturated.toDouble() / count)
+        val mean = sum / count
+        val satFrac = saturated.toDouble() / count
+
+        // R/G ratio from the chroma planes (subsampled x2 relative to luma usage)
+        var rg = 0.0
+        try {
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+            var rSum = 0.0
+            var gSum = 0.0
+            var c = 0
+            val cStep = 8
+            var yy = y0
+            while (yy < y1) {
+                val yRow = yy * rowStride
+                val uRow = (yy / 2) * uPlane.rowStride
+                val vRow = (yy / 2) * vPlane.rowStride
+                var xx = x0
+                while (xx < x1) {
+                    val yi = yRow + xx * pixelStride
+                    val ui = uRow + (xx / 2) * uPlane.pixelStride
+                    val vi = vRow + (xx / 2) * vPlane.pixelStride
+                    if (yi < yBuf.limit() && ui < uBuf.limit() && vi < vBuf.limit()) {
+                        val yv = (yBuf.get(yi).toInt() and 0xFF).toDouble()
+                        val uv = (uBuf.get(ui).toInt() and 0xFF).toDouble() - 128.0
+                        val vv = (vBuf.get(vi).toInt() and 0xFF).toDouble() - 128.0
+                        val r = yv + 1.402 * vv
+                        val g = yv - 0.344136 * uv - 0.714136 * vv
+                        rSum += r.coerceAtLeast(1.0)
+                        gSum += g.coerceAtLeast(1.0)
+                        c++
+                    }
+                    xx += cStep
+                }
+                yy += cStep
+            }
+            if (c > 0 && gSum > 0) rg = rSum / gSum
+        } catch (_: Exception) { }
+
+        return Triple(mean, satFrac, rg)
     }
 
     // =====================================================================
@@ -488,16 +644,20 @@ class MainActivity : Activity() {
             if (state != State.MEASURING) return
             val elapsed = SystemClock.elapsedRealtime() - measureStartMs
 
-            // time-based ring progress (auto-stop at MAX_MEASURE_MS)
             ring.progress = (elapsed.toFloat() / MAX_MEASURE_MS).coerceIn(0f, 0.97f)
 
-            // update hint from live frame stats
             val mean = lastMean
             val sat = lastSatFrac
+            val rg = lastRgRatio
             when {
                 mean in 0.0..14.0 -> hintText.text = "Cover the flash completely with your fingertip"
                 sat > 0.5 -> hintText.text = "Too bright — loosen your grip slightly"
-                elapsed > 6000 && displayQuality < 0.3 -> hintText.text = "Signal weak — keep still and press gently"
+                rg > 0.0 && rg < 1.06 && elapsed > 5000 ->
+                    hintText.text = "No pulse detected — make sure this is your fingertip (not an object or surface)"
+                elapsed > 9000 && displayQuality < 0.3 ->
+                    hintText.text = "No pulse detected — rest your fingertip (not an object) on the camera and flash"
+                elapsed > 5000 && displayQuality < 0.55 ->
+                    hintText.text = "Signal weak — press gently and keep your hand completely still"
                 else -> hintText.text = "Keep your fingertip still, fully covering camera + flash"
             }
 
@@ -535,32 +695,35 @@ class MainActivity : Activity() {
         lastAnalysis = result
         val elapsed = SystemClock.elapsedRealtime() - measureStartMs
 
-        val bpm = result.bpm
-        if (bpm != null && result.quality >= 0.28) {
+        val bpm = result.bpm // non-null only when the physiological gate passed
+        if (result.physiological && bpm != null) {
+            everPhysiological = true
             displayBpm = if (displayBpm == null) bpm else 0.55 * displayBpm!! + 0.45 * bpm
             displayQuality = result.quality
             bpmText.text = displayBpm!!.roundToInt().toString()
             qualityBar.value = result.quality.toFloat()
             qualityText.text = "${(result.quality * 100).roundToInt()}%"
             statusText.text = "Measuring… keep still"
-        } else {
-            qualityBar.value = result.quality.toFloat()
-            qualityText.text = "${(result.quality * 100).roundToInt()}%"
-            if (elapsed > 6000) statusText.text = "Looking for a steady pulse…"
-        }
-
-        if (bpm != null && result.quality >= 0.42) {
             recentGoodBpms.add(bpm)
             if (recentGoodBpms.size > 6) recentGoodBpms.removeAt(0)
+        } else {
+            // non-physiological window: do not show a number; show liveness/quality feedback
+            qualityBar.value = result.quality.toFloat()
+            qualityText.text = "${(result.quality * 100).roundToInt()}%"
+            if (elapsed > 4000) {
+                statusText.text = if (!everPhysiological) "No pulse detected yet…" else "Signal unstable…"
+            }
         }
 
         // ---- completion rules ----
         val stable = recentGoodBpms.size >= 3 &&
-            (recentGoodBpms.max() - recentGoodBpms.min()) <= 6.0
+            (recentGoodBpms.max() - recentGoodBpms.min()) <= 5.0
         if (elapsed >= MIN_MEASURE_MS && stable && displayBpm != null && displayQuality >= 0.5) {
             finishMeasurement(true)
         } else if (elapsed >= MAX_MEASURE_MS) {
-            if (displayBpm != null && displayQuality >= 0.28) finishMeasurement(true)
+            val consistent = recentGoodBpms.size >= 2 &&
+                (recentGoodBpms.max() - recentGoodBpms.min()) <= 8.0
+            if (everPhysiological && consistent && displayBpm != null) finishMeasurement(true)
             else finishMeasurement(false)
         }
     }
@@ -572,7 +735,12 @@ class MainActivity : Activity() {
         releaseCamera()
 
         if (!success) {
-            failMeasurement("Couldn't detect a stable pulse. Press gently, stay still, and try again.")
+            val msg = if (!everPhysiological) {
+                "No pulse detected — make sure your fingertip (not an object or surface) fully covers the camera and flash, then try again."
+            } else {
+                "Couldn't get a stable reading. Press gently, stay still, and try again."
+            }
+            failMeasurement(msg)
             return
         }
 
@@ -580,8 +748,8 @@ class MainActivity : Activity() {
         val bpm = (displayBpm ?: return).roundToInt()
         val qualityPct = (displayQuality * 100).roundToInt().coerceIn(0, 100)
         val confidence = when {
-            displayQuality >= 0.6 -> "high"
-            displayQuality >= 0.4 -> "medium"
+            displayQuality >= 0.65 -> "high"
+            displayQuality >= 0.5 -> "medium"
             else -> "low"
         }
 
@@ -590,7 +758,6 @@ class MainActivity : Activity() {
         statusText.text = "Done"
         liveBox.visibility = View.GONE
 
-        // result card
         resultCard.visibility = View.VISIBLE
         resultBpm.text = bpm.toString()
         resultCategory.text = Measurement.categoryFor(bpm)
@@ -621,7 +788,6 @@ class MainActivity : Activity() {
         btnStart.text = "Measure again"
         btnStop.visibility = View.GONE
 
-        // persist
         historyStore.add(
             Measurement(
                 timestampMs = System.currentTimeMillis(),
@@ -632,7 +798,6 @@ class MainActivity : Activity() {
             )
         )
 
-        // haptic confirmation
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             vib.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))

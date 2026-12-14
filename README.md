@@ -6,7 +6,7 @@
 
 ### Heart-Rate Monitor using your phone's camera + flash (Photoplethysmography)
 
-[![Download APK](https://img.shields.io/badge/⬇_Download_APK-v1.0.0-FF3D64?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ABDULLAH-AMJID/PulseLens/releases/latest)
+[![Download APK](https://img.shields.io/badge/⬇_Download_APK-v1.1.0-FF3D64?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ABDULLAH-AMJID/PulseLens/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B_(API_26)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation)
 [![Size](https://img.shields.io/badge/APK-≈1_MB-7FD4FF?style=for-the-badge)](#installation)
 [![Offline](https://img.shields.io/badge/No_INTERNET_permission-100%25_offline-6BE38B?style=for-the-badge)](#privacy--permissions)
@@ -29,6 +29,7 @@
 | 📈 **Live dashboard** | Animated pulse ring, live BPM, scrolling waveform, signal-quality meter with plain-language hints |
 | 🤖 **Smart completion** | Auto-finishes after 10–40 s once estimates are stable; refuses to show a confident number from a noisy signal |
 | 📊 **Signal quality score** | Fraction of signal energy actually sitting at the detected heart rhythm — no fake precision |
+| 🧬 **Liveness detection (v1.1)** | AE/AWB lock + perfusion index + skewness + beat-template correlation + beats gate → **no readings on objects/surfaces** ("No pulse detected") |
 | 🗂 **History** | Every reading saved on-device (JSON), average BPM, AHA resting-range category per reading |
 | 🔒 **Private by design** | No `INTERNET` permission, no analytics, no third-party libraries — the whole APK is ≈1 MB |
 | 🎯 **Confidence labels** | high / medium / low confidence + context notes (athlete bradycardia, exercise tachycardia, etc.) |
@@ -39,7 +40,7 @@
 
 ## 📲 Installation
 
-1. Download **`PulseLens-v1.0.0.apk`** from the [**Releases**](https://github.com/ABDULLAH-AMJID/PulseLens/releases) page — or grab [PulseLens-v1.0.0.apk](PulseLens-v1.0.0.apk) straight from the repo root.
+1. Download **`PulseLens-v1.1.0.apk`** from the [**Releases**](https://github.com/ABDULLAH-AMJID/PulseLens/releases) page — or grab [PulseLens-v1.1.0.apk](PulseLens-v1.1.0.apk) straight from the repo root.
 2. Copy it to your Android phone (Android 8.0 / API 26 or newer, rear camera + flash required).
 3. Tap the APK → allow **"Install unknown apps"** for your file manager/browser when prompted → **Install**.
 4. Open **PulseLens** → allow the **Camera** permission.
@@ -48,7 +49,7 @@
 <summary>ADB install</summary>
 
 ```bash
-adb install PulseLens-v1.0.0.apk
+adb install PulseLens-v1.1.0.apk
 ```
 </details>
 
@@ -76,6 +77,7 @@ Camera2 (rear camera + torch, YUV_420_888, ~30 fps)
    ▼
 timestamped (t, brightness) series ── irregular Δt (~33 ms ± jitter) ──►
    │
+   ├─0─ Warm-up: AE/AWB LOCKED after a stability gate (no exposure hunting → no fake pulses)
    ├─1─ Cubic Hermite resampling onto a uniform 30 Hz grid
    ├─2─ Linear detrend (removes thermal / auto-exposure drift)
    ├─3─ Zero-phase band-pass FIR 0.7–4.0 Hz (129 taps, Blackman, reflect padding)
@@ -114,7 +116,7 @@ The idea is scientifically validated — peer-reviewed studies of fingertip **co
 
 **Key takeaways baked into the app:** contact > non-contact · the algorithm matters more than the camera · quality gating is essential · irregular rhythms (AF) and very high heart rates are the hard cases → confidence labels.
 
-Full literature review, algorithm details and validation: **[RESEARCH_REPORT.md](RESEARCH_REPORT.md)**
+Full literature review, algorithm details and validation: **[RESEARCH_REPORT.md](RESEARCH_REPORT.md)** · accuracy/liveness research (v1.1): **[RESEARCH_ROUND2.md](RESEARCH_ROUND2.md)** · release notes: **[CHANGELOG.md](CHANGELOG.md)**
 
 **Resting heart-rate bands** (American Heart Association): normal 60–100 bpm · below 60 typical for athletes · above 100 at rest can follow exercise, stress, caffeine, fever or dehydration.
 
@@ -122,23 +124,24 @@ Full literature review, algorithm details and validation: **[RESEARCH_REPORT.md]
 
 ## ✅ Validation
 
-14 JVM unit tests validate the DSP against synthetic PPG signals (strong DC + pulsatile harmonics + drift + Gaussian noise + irregular 15–30 fps sampling):
+20 JVM unit tests validate the DSP against synthetic PPG signals (strong DC + pulsatile harmonics + drift + Gaussian noise + irregular 15–30 fps sampling). v1.1.0 adds the liveness tests:
 
 | Test | Result |
 |---|---|
-| Clean 72 / 55 / 120 / 165 bpm signals | ✅ within 1–2.5 bpm |
-| Moderate noise (−8 dB in-band SNR) | ✅ within 3 bpm |
-| Extreme noise (−14 dB) → quality must collapse | ✅ < 0.35 → low-confidence flag |
-| 15 Hz sampling · white-noise rejection · short-input rejection | ✅ |
-| Filter unity gain / DC & 5 Hz rejection · ACF period accuracy | ✅ |
+| Clean 72 / 55 / 120 / 165 bpm signals | ✅ within 1–2.5 bpm, physiological gate passes |
+| Inverted polarity (real torch-on fingertip: downward dips) | ✅ accepted, accurate |
+| **AE-hunting sinusoid (1.25 Hz exposure wobble)** | ✅ **rejected** (skewness ~0, no pulse shape) |
+| Pure sinusoid at HR frequency | ✅ rejected |
+| White noise / extreme noise (−14 dB) | ✅ rejected → app says "No pulse detected" |
+| Moderate noise at 80 bpm | ✅ accurate if accepted, otherwise refused — never a confident wrong number |
+| Perfusion index · skewness · template-correlation feature tests | ✅ |
+| 15 Hz sampling · short-input rejection · filter unity gain · ACF accuracy | ✅ |
 
 ```bash
-gradle :app:testDebugUnitTest     # 14/14 passing
+gradle :app:testDebugUnitTest     # 20/20 passing
 ```
 
 *Synthetic tests prove the math; end-to-end accuracy should be cross-checked against a pulse oximeter on your own device.*
-
----
 
 ## 🗂 Project structure
 
@@ -157,7 +160,7 @@ PulseLens/
 ├── app/src/main/res/               # layouts, drawables, icons, theme
 ├── docs/screenshots/               # design previews used in this README
 ├── keystore/pulselens-release.jks  # release signing key (see below)
-├── PulseLens-v1.0.0.apk            # signed release APK
+├── PulseLens-v1.1.0.apk            # signed release APK
 └── RESEARCH_REPORT.md              # full research + engineering documentation
 ```
 
