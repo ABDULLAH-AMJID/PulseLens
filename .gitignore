@@ -1,0 +1,18 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.iml
+
+# Stale IDE state
+.idea/
+*.hprof
+
+# Machine-specific SDK path — regenerate per machine
+local.properties
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
