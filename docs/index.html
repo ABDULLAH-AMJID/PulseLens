@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PulseLens — Heart-rate monitor from your phone's camera</title>
+<style>
+  :root{--bg:#0b1020;--bg2:#131c3c;--card:#16213f;--stroke:#243258;--txt:#fff;--muted:#9aa6c4;--dim:#6b7a9e;--acc:#ff3d64;--acc2:#ff8a4a;--blue:#7fd4ff;--green:#6be38b}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:linear-gradient(160deg,#0d1327 0%,#101a33 55%,#1d1033 100%);color:var(--txt);line-height:1.6;min-height:100vh}
+  a{color:var(--blue);text-decoration:none}
+  .wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+  header{display:flex;align-items:center;gap:14px;padding:22px 0}
+  header img{width:44px;height:44px;border-radius:12px}
+  header b{font-size:1.25rem;letter-spacing:.2px}
+  header nav{margin-left:auto;display:flex;gap:18px;font-size:.92rem}
+  .hero{text-align:center;padding:56px 0 30px}
+  .hero h1{font-size:clamp(2rem,5vw,3.2rem);font-weight:800;letter-spacing:-.5px;line-height:1.15}
+  .hero h1 span{background:linear-gradient(90deg,#ff4f6e,#ff8a4a);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{color:var(--muted);max-width:680px;margin:18px auto 0;font-size:1.06rem}
+  .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:30px}
+  .btn{display:inline-block;padding:15px 30px;border-radius:999px;font-weight:700;font-size:1rem}
+  .btn.primary{background:linear-gradient(90deg,#ff4f6e,#ff6b4a);color:#fff;box-shadow:0 10px 34px rgba(255,61,100,.35)}
+  .btn.ghost{border:1.5px solid #3a4c7a;color:#fff}
+  .chips{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:22px}
+  .chip{background:#1f2b4d;border:1px solid #2e3d66;border-radius:999px;padding:6px 14px;font-size:.82rem;color:#c7d2ef}
+  .shots{display:flex;gap:26px;justify-content:center;flex-wrap:wrap;padding:38px 0 10px}
+  .shots img{width:250px;border-radius:26px;border:1px solid var(--stroke);box-shadow:0 24px 70px rgba(0,0,0,.5)}
+  section{padding:44px 0}
+  h2{font-size:1.55rem;margin-bottom:18px;letter-spacing:-.2px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--stroke);border-radius:18px;padding:20px}
+  .card h3{font-size:1.02rem;margin-bottom:6px}
+  .card p{color:var(--muted);font-size:.92rem}
+  .flow{background:#0f1830;border:1px solid #1e2b4b;border-radius:16px;padding:20px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.84rem;color:#c9d6f5;white-space:pre;line-height:1.55}
+  table{width:100%;border-collapse:collapse;font-size:.9rem}
+  th,td{padding:10px 12px;border-bottom:1px solid var(--stroke);text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  .note{background:#1a1230;border:1px solid #3d2a5c;border-radius:14px;padding:16px;color:#cbb8ea;font-size:.9rem}
+  footer{padding:36px 0 46px;color:var(--dim);font-size:.84rem;text-align:center}
+  @media (max-width:640px){header nav{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="screenshots/screen_idle.png" alt="" style="display:none">
+    <img src="https://raw.githubusercontent.com/ABDULLAH-AMJID/PulseLens/main/design/app_icon_master.png" alt="PulseLens icon">
+    <b>PulseLens</b>
+    <nav>
+      <a href="https://github.com/ABDULLAH-AMJID/PulseLens/releases/latest">Download</a>
+      <a href="https://github.com/ABDULLAH-AMJID/PulseLens">GitHub</a>
+      <a href="https://github.com/ABDULLAH-AMJID/PulseLens/blob/main/RESEARCH_REPORT.md">Research</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <h1>Your phone already has<br>a <span>pulse sensor.</span></h1>
+    <p>PulseLens turns your phone's camera and flash into a photoplethysmography (PPG) heart-rate monitor — the same light-based principle used by smartwatches and pulse oximeters. A research-grade DSP pipeline, zero third-party libraries, 100% offline.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/ABDULLAH-AMJID/PulseLens/releases/download/v1.0.0/PulseLens-v1.0.0.apk">⬇ Download APK · v1.0.0</a>
+      <a class="btn ghost" href="https://github.com/ABDULLAH-AMJID/PulseLens">View source on GitHub</a>
+    </div>
+    <div class="chips">
+      <span class="chip">Android 8.0+</span>
+      <span class="chip">≈1 MB</span>
+      <span class="chip">No INTERNET permission</span>
+      <span class="chip">Kotlin · zero dependencies</span>
+      <span class="chip">14/14 DSP tests passing</span>
+    </div>
+  </div>
+
+  <div class="shots">
+    <img src="screenshots/screen_idle.png" alt="PulseLens idle screen">
+    <img src="screenshots/screen_result.png" alt="PulseLens result screen">
+  </div>
+
+  <section>
+    <h2>What it does</h2>
+    <div class="grid">
+      <div class="card"><h3>🫀 Contact PPG</h3><p>Rear camera + torch (Camera2 API, YUV luminance sampling at ~30 fps, no preview surface needed).</p></div>
+      <div class="card"><h3>🧠 Research-grade DSP</h3><p>Resample @30 Hz → zero-phase band-pass 0.7–4.0 Hz → spectral + autocorrelation fused estimators → quality gating.</p></div>
+      <div class="card"><h3>📈 Live dashboard</h3><p>Animated pulse ring, live BPM, scrolling waveform and a signal-quality meter with plain-language hints.</p></div>
+      <div class="card"><h3>🤖 Smart completion</h3><p>Auto-finishes after 10–40 s once estimates are stable; never shows a confident number from a noisy signal.</p></div>
+      <div class="card"><h3>🗂 On-device history</h3><p>Every reading saved locally with confidence label and AHA resting-range category.</p></div>
+      <div class="card"><h3>🔒 Private by design</h3><p>No INTERNET permission, no analytics, no third-party SDKs. The whole APK is about 1 MB.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>How the signal pipeline works</h2>
+    <div class="flow">Camera2 (rear camera + torch, ~30 fps)
+   │  per frame: mean luminance of the central Y-plane region + saturation fraction
+   ▼
+timestamped (t, brightness) series ── irregular Δt (~33 ms ± jitter) ──►
+   ├─1─ Cubic Hermite resampling onto a uniform 30 Hz grid
+   ├─2─ Linear detrend (thermal / auto-exposure drift removed)
+   ├─3─ Zero-phase band-pass FIR 0.7–4.0 Hz → passes 42–240 bpm, kills DC & flicker
+   ├─4─ Estimator S: zero-padded DFT + log-parabolic peak refinement
+   ├─5─ Estimator A: normalised autocorrelation (octave-error safe)
+   ├─6─ Fusion: agreement check → precise BPM + quality penalty on disagreement
+   └─7─ Quality Q = variance explained by fundamental + 2nd harmonic (0..1)</div>
+  </section>
+
+  <section>
+    <h2>Backed by published research</h2>
+    <table>
+      <tr><th>Study</th><th>Finding</th></tr>
+      <tr><td>Scully et al., 2012 — IEEE Trans. Biomed. Eng.</td><td>Phone-camera fingertip PPG tracked ECG heart rate (92.2 ± 5.3 vs 92.3 ± 5.9 bpm).</td></tr>
+      <tr><td>Coppetti et al., 2017 — Eur. J. Prev. Cardiol. (n=108)</td><td>Contact apps vs ECG: MAE 2.0–4.5 bpm; non-contact face apps: 7.1–8.1 bpm → contact mode chosen.</td></tr>
+      <tr><td>Poh &amp; Poh, 2017 — Telemed. e-Health (n=40)</td><td>Finger mode ±1.58 bpm at rest, ±2.97 bpm post-exercise; r = 0.99 vs FDA-cleared oximeter.</td></tr>
+      <tr><td>Annals of Medicine, 2018 (400 readings)</td><td>Median difference 1 bpm vs continuous ECG; 89.3% of readings within 5 bpm.</td></tr>
+      <tr><td>Europace, 2024 (AF patients, 3907 pairs)</td><td>HR underestimated ~6.6 bpm in atrial fibrillation → low-confidence gating implemented.</td></tr>
+    </table>
+    <p style="margin-top:14px"><a href="https://github.com/ABDULLAH-AMJID/PulseLens/blob/main/RESEARCH_REPORT.md">Read the full research &amp; engineering report →</a></p>
+  </section>
+
+  <section>
+    <div class="note">⚠️ <b>PulseLens is a wellness app, not a medical device.</b> It does not diagnose, treat, or rule out any condition. If you have symptoms or concerns — chest pain, fainting, breathlessness, a persistent resting heart rate above 100 or below 50, or an irregular pulse — consult a doctor.</div>
+  </section>
+
+  <footer>
+    PulseLens · open source on <a href="https://github.com/ABDULLAH-AMJID/PulseLens">GitHub</a> · built around photoplethysmography — the light-based idea that powers smartwatches and pulse oximeters.<br>
+    Screens shown are design previews mirroring the app's actual layout.
+  </footer>
+</div>
+</body>
+</html>
